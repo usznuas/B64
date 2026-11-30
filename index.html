@@ -207,12 +207,18 @@ function reset(){
   setStatus('');render();
 }
 
-picker.addEventListener('change',async()=>{
-  if(busy)return;
-  const chosen=Array.from(picker.files||[]).filter(f=>f.type.startsWith('image/')||/\.(jpe?g|png|webp|bmp|gif|heic|heif)$/i.test(f.name));
+const isImage=f=>f.type.startsWith('image/')||/\.(jpe?g|png|webp|bmp|gif|heic|heif)$/i.test(f.name);
+
+picker.addEventListener('change',()=>{
+  const chosen=Array.from(picker.files||[]).filter(isImage);
   picker.value='';
+  processFiles(chosen,false);
+});
+
+async function processFiles(chosen,fromShare){
+  if(busy)return;
   outputFiles=[];zipFile=null;render();
-  if(!chosen.length){setStatus('Изображения не выбраны.',true);return;}
+  if(!chosen.length){setStatus(fromShare?'Из меню «Поделиться» не пришло ни одного изображения.':'Изображения не выбраны.',true);return;}
 
   busy=true;
   progressEl.hidden=false;barEl.style.width='0';
@@ -240,10 +246,36 @@ picker.addEventListener('change',async()=>{
   progressEl.hidden=true;
   render();
 
-  let msg=outputFiles.length?('Готово. Создано TXT-файлов: '+outputFiles.length+'. Выберите «Поделиться» и Dropbox.'):'Не удалось создать ни одного файла.';
+  let msg=outputFiles.length?((fromShare?'Получено из меню «Поделиться». ':'')+'Готово. Создано TXT-файлов: '+outputFiles.length+'. Нажмите «Поделиться» и выберите Dropbox.'):'Не удалось создать ни одного файла.';
   if(errors.length)msg+='\nОшибки:\n'+errors.join('\n');
   setStatus(msg,errors.length>0);
-});
+}
+
+/* Приём файлов из системного меню «Поделиться»: service worker кладёт их в кэш b64-shared,
+   страница забирает, обрабатывает и сразу очищает кэш. */
+async function loadShared(){
+  if(!new URLSearchParams(location.search).has('shared'))return;
+  history.replaceState(null,'',location.pathname);
+  if(!('caches' in window)){setStatus('Браузер не поддерживает приём файлов из меню «Поделиться».',true);return;}
+  setStatus('Получаю файлы из меню «Поделиться»…');
+  try{
+    const cache=await caches.open('b64-shared');
+    const reqs=(await cache.keys()).sort((a,b)=>a.url.localeCompare(b.url,undefined,{numeric:true}));
+    const files=[];
+    for(const r of reqs){
+      const res=await cache.match(r);
+      if(!res)continue;
+      const blob=await res.blob();
+      let name='image';
+      try{name=decodeURIComponent(res.headers.get('X-Name')||'image');}catch(_){}
+      files.push(new File([blob],name,{type:res.headers.get('Content-Type')||blob.type||''}));
+    }
+    for(const r of reqs)await cache.delete(r);
+    await processFiles(files.filter(isImage),true);
+  }catch(err){
+    setStatus('Не удалось получить файлы: '+(err&&err.message?err.message:err),true);
+  }
+}
 
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
@@ -252,6 +284,7 @@ shareAllBtn.addEventListener('click',()=>shareFiles(outputFiles));
 saveZipBtn.addEventListener('click',()=>{if(zipFile)downloadFile(zipFile);});
 shareZipBtn.addEventListener('click',()=>{if(zipFile)shareFiles([zipFile]);});
 clearBtn.addEventListener('click',reset);
+loadShared();
 </script>
 </body>
 </html>
